@@ -4,12 +4,13 @@
   import { onMount, type Component } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { homeDir } from "@tauri-apps/api/path";
-  import { AppWindow, Calculator, ClipboardList, File, Folder, House, Scissors, Search, Settings } from "@lucide/svelte";
+  import { AppWindow, Calculator, ClipboardList, File, Folder, FolderOpen, Globe, House, Scissors, Search, Settings } from "@lucide/svelte";
   import { api, type AppEntry, type FileHit } from "../lib/api";
   import { calc, groupDigits } from "../lib/calc";
   import { detect } from "../lib/detect";
   import { i18n, t, watchLang } from "../lib/i18n.svelte";
   import { forget, iconUrl, markUsed, recent, shortPath, usageBoost, type Used } from "../lib/launcher";
+  import { pathQuery, webAddress } from "../lib/launcherAddress";
   import { best, keys, type Keys } from "../lib/match";
   import { applyTheme, watchSystemTheme } from "../lib/settings.svelte";
   import { isMac, modKey } from "../lib/util";
@@ -92,15 +93,28 @@
   // 文件：停顿一下再搜，打字时不用每个字搜一次
   const fileMode = $derived(FILE_PREFIX.test(q));
   const fileQuery = $derived(q.replace(FILE_PREFIX, "").trim());
+  const path = $derived(pathQuery(fileQuery));
+  const url = $derived(!fileMode && !path ? webAddress(fileQuery) : null);
+  let browserError = $state("");
   let fileSeq = 0;
   $effect(() => {
     const fq = fileQuery;
     const limit = fileMode ? 40 : LIMIT.file;
     const my = ++fileSeq;
     // 一个汉字就能搜，英文至少两个字母
-    if (fq.length < 2 && !/[㐀-鿿]/.test(fq)) {
+    if (url || (!path && fq.length < 2 && !/[㐀-鿿]/.test(fq))) {
       files = [];
       filesFor = "";
+      return;
+    }
+    if (path) {
+      // 直接查路径，不用等文件名搜索的防抖时间。
+      filesFor = "";
+      api.launcherPath(path).catch(() => null).then((hit) => {
+        if (my !== fileSeq) return;
+        files = hit ? [hit] : [];
+        filesFor = fq;
+      });
       return;
     }
     const timer = setTimeout(async () => {
@@ -131,7 +145,7 @@
     };
   }
 
-  function fileItem(f: { path: string; name: string; dir: boolean }, group: Group, score: number): Item {
+  function fileItem(f: FileHit, group: Group, score: number): Item {
     const parent = f.path.slice(0, Math.max(f.path.lastIndexOf("/"), f.path.lastIndexOf("\\")));
     return {
       key: "file:" + f.path,
@@ -147,6 +161,22 @@
       },
       reveal: () => api.launcherOpen(f.path, true),
     };
+  }
+
+  function pathItems(f: FileHit): Item[] {
+    const item = fileItem(f, "file", 0);
+    item.title = t(f.dir ? "打开文件夹" : "打开文件");
+    item.sub = f.name;
+    if (f.dir) return [item];
+    return [item, {
+      key: "reveal:" + f.path,
+      group: "file",
+      title: t("打开所在文件夹"),
+      sub: shortPath(f.path.slice(0, -f.name.length), home),
+      icon: FolderOpen,
+      score: 0,
+      run: item.reveal!,
+    }];
   }
 
   function toolItem(id: string, group: Group, score: number, input?: string): Item | null {
@@ -200,9 +230,22 @@
   const items = $derived.by((): Item[] => {
     const s = q.trim();
     if (!s) return recent(LIMIT.recent).map(recentItem).filter((x) => x !== null);
+    if (path) return filesFor === fileQuery && files.length ? pathItems(files[0]) : [];
     const out: Item[] = [];
 
     if (!fileMode) {
+      if (url) {
+        const address = url;
+        out.push({
+          key: "browser",
+          group: "detect",
+          title: t("在浏览器中打开"),
+          sub: address,
+          icon: Globe,
+          score: 1000,
+          run: () => api.launcherBrowser(address).catch(() => (browserError = address)),
+        });
+      }
       const r = calc(s);
       if (r) {
         out.push({
@@ -219,6 +262,7 @@
         const it = toolItem(d.tool, "detect", 900, s);
         if (it) out.push({ ...it, key: "detect:" + d.tool + d.label, title: `${t(d.label)} → ${it.title}`, sub: d.preview });
       }
+      if (url) return out;
 
       // 应用、工具、命令按各自最高分决定哪组排前面
       const groups: Item[][] = [];
@@ -267,6 +311,7 @@
   $effect(() => {
     void q;
     index = 0;
+    browserError = "";
   });
 
   $effect(() => {
@@ -339,7 +384,7 @@
     <input
       bind:this={input}
       bind:value={q}
-      placeholder={t("搜索应用、文件和工具，或者输入算式")}
+      placeholder={t("搜索应用、文件和工具，或输入路径、网址、算式")}
       spellcheck="false"
       autocomplete="off"
     />
@@ -363,11 +408,13 @@
           {/if}
         </span>
         <span class="title">{it.title}</span>
-        {#if it.sub}<span class="sub">{it.sub}</span>{/if}
+        {#if it.sub}<span class="sub" class:parent={it.key.startsWith("reveal:")} title={it.sub}><bdi>{it.sub}</bdi></span>{/if}
       </button>
     {:else}
       <div class="empty">
-        {#if q.trim()}
+        {#if path}
+          {filesFor === fileQuery ? t("找不到文件或文件夹") : t("正在查找…")}
+        {:else if q.trim()}
           {t("没有找到")}
         {:else}
           {t("输入应用名、文件名、工具名，或者 12*8+3 这样的算式")}
@@ -378,7 +425,9 @@
   </div>
 
   <div class="foot">
-    {#if selected}
+    {#if browserError && browserError === url}
+      <span role="alert">{t("无法打开浏览器")}</span>
+    {:else if selected}
       <span><kbd>↵</kbd> {selected.group === "calc" ? t("复制") : t("打开")}</span>
       {#if selected.reveal}<span><kbd>{mod}↵</kbd> {isMac ? t("在访达中显示") : t("打开所在文件夹")}</span>{/if}
     {/if}
@@ -479,6 +528,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .sub.parent {
+    direction: rtl;
   }
   .empty {
     display: flex;

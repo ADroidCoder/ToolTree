@@ -543,6 +543,8 @@ pub fn run() {
             launcher::launcher_apps,
             launcher::launcher_icon,
             launcher::launcher_files,
+            launcher::launcher_path,
+            launcher::launcher_browser,
             launcher::launcher_open,
         ])
         .build(tauri::generate_context!())

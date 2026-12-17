@@ -335,6 +335,32 @@ fn icon_png(_: &str) -> Result<Vec<u8>, String> {
 
 // ---- 文件 ----
 
+/// 直接输入的路径不依赖索引，也不受文件搜索的目录过滤规则影响。
+#[tauri::command]
+pub async fn launcher_path(query: String) -> Result<Option<FileHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || resolve_path(&query, &home_dir())).await.map_err(err)
+}
+
+fn resolve_path(query: &str, home: &Path) -> Option<FileHit> {
+    let path = if query.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        let url = tauri::Url::parse(query).ok()?;
+        if url.host_str().is_some() {
+            return None;
+        }
+        url.to_file_path().ok()?
+    } else if let Ok(rest) = Path::new(query).strip_prefix("~") {
+        home.join(rest)
+    } else {
+        PathBuf::from(query)
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(&path).ok()?;
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_str()?.to_owned();
+    Some(FileHit { path: path.to_str()?.to_owned(), name, dir: meta.is_dir() })
+}
+
 /// 按文件名搜文件。query 按空格分成几个词，文件名要包含所有的词
 #[tauri::command]
 pub async fn launcher_files(query: String, limit: usize) -> Result<Vec<FileHit>, String> {
@@ -516,6 +542,34 @@ fn rank(found: Vec<PathBuf>, words: &[String], home: &Path, limit: usize) -> Vec
 
 // ---- 打开 ----
 
+#[tauri::command]
+pub fn launcher_browser(app: AppHandle, url: String) -> Result<(), String> {
+    let url = tauri::Url::parse(&url).map_err(err)?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err("无效的网址".into());
+    }
+    open_browser(url.as_str())?;
+    hide(&app, false);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_browser(url: &str) -> Result<(), String> {
+    let mut c = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    c.arg(url);
+    spawn(c)
+}
+
+#[cfg(windows)]
+fn open_browser(url: &str) -> Result<(), String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    // 让系统选择默认浏览器，网址不经过命令行解释器。
+    let result = unsafe { ShellExecuteW(null_mut(), null(), wide.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    if result as isize > 32 { Ok(()) } else { Err("无法打开浏览器".into()) }
+}
+
 /// 打开应用、文件；reveal 为 true 时在访达 / 资源管理器里显示
 #[tauri::command]
 pub fn launcher_open(app: AppHandle, path: String, reveal: bool) -> Result<(), String> {
@@ -587,6 +641,28 @@ fn reveal_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_paths_and_file_urls() {
+        let home = std::env::temp_dir().join(format!("tooltree-path-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".docs")).unwrap();
+        let file = home.join(".docs").join("测试 #1+2%.html");
+        std::fs::write(&file, b"").unwrap();
+        let mut url = tauri::Url::from_file_path(&file).unwrap();
+        url.set_query(Some("preview=true"));
+        url.set_fragment(Some("section"));
+        for query in [file.to_str().unwrap(), url.as_str(), "~/.docs/测试 #1+2%.html"] {
+            let hit = resolve_path(query, &home).unwrap();
+            assert_eq!(Path::new(&hit.path), file);
+            assert_eq!(hit.name, "测试 #1+2%.html");
+            assert!(!hit.dir);
+        }
+        assert!(resolve_path("~/.docs/", &home).unwrap().dir);
+        assert!(resolve_path("~/missing", &home).is_none());
+        assert!(resolve_path("file://remote/share/file", &home).is_none());
+        assert!(resolve_path("Cargo.toml", &home).is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn rank_prefers_exact_and_shallow() {

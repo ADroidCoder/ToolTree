@@ -39,6 +39,7 @@ Press `⌥Space` (Windows / Linux: `Ctrl+Alt+Space`) to bring up a search box ne
 
 - **Open apps**: with app icons, pinyin and initials support (`wx` finds 微信, `vsc` finds Visual Studio Code); the ones you use most rank first
 - **Find files** by name in your home folder; start with `f ` to search files only. Uses the Spotlight index on macOS, [Everything](https://www.voidtools.com/) on Windows when installed (put `es.exe` on your PATH), and `plocate` / `locate` on Linux, falling back to a direct scan of your home folder
+- **Open paths and URLs**: paste an absolute path, a `~/` path or a `file://` URL to open a file or its containing folder. Enter a web address such as `github.com` or `localhost:3000` and press Enter to open it in your default browser
 - **Calculator**: type `12*8+3`, `2^10`, `sqrt(2)` or `200*15%` for an instant result; Enter copies it
 - **Tools and commands**: open any dev tool; pasted JSON, timestamps and the like suggest the matching tool; take a screenshot or open clipboard history
 - Enter opens, `⌘↵` shows in Finder, `Esc` clears and then closes; with an empty box it lists what you used recently

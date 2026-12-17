@@ -129,6 +129,8 @@ export const api = {
   launcherIcon: (path: string) => invoke<ArrayBuffer>("launcher_icon", { path }),
   /** 按文件名搜文件，空格分开的每个词都要包含 */
   launcherFiles: (query: string, limit: number) => invoke<FileHit[]>("launcher_files", { query, limit }),
+  launcherPath: (query: string) => invoke<FileHit | null>("launcher_path", { query }),
+  launcherBrowser: (url: string) => invoke<void>("launcher_browser", { url }),
   /** 打开应用、文件；reveal 为 true 时在访达 / 资源管理器里显示 */
   launcherOpen: (path: string, reveal = false) => invoke<void>("launcher_open", { path, reveal }),
   openAccessibilitySettings: () => invoke<void>("open_accessibility_settings"),
