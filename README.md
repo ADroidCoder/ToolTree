@@ -4,7 +4,7 @@
 
 **A free, open-source developer toolbox for macOS, Windows and Linux: everyday dev tools, clipboard history and screenshots.**
 
-Built with Rust and Tauri. Lives in the menu bar / tray and opens from anywhere with a global shortcut. Everything runs locally — no data ever leaves your machine.
+Built with Rust and Tauri. Lives in the menu bar / tray and opens from anywhere with a global shortcut. Clipboard history, JSON comparison and QR generation run locally. Online translation sends the source text to your chosen provider. Update checks contact GitHub.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
@@ -39,10 +39,13 @@ Press `⌥Space` (Windows / Linux: `Ctrl+Alt+Space`) to bring up a search box ne
 
 - **Open apps**: with app icons, pinyin and initials support (`wx` finds 微信, `vsc` finds Visual Studio Code); the ones you use most rank first
 - **Find files** by name in your home folder; start with `f ` to search files only. Uses the Spotlight index on macOS, [Everything](https://www.voidtools.com/) on Windows when installed (put `es.exe` on your PATH), and `plocate` / `locate` on Linux, falling back to a direct scan of your home folder
-- **Open paths and URLs**: paste an absolute path, a `~/` path or a `file://` URL to open a file or its containing folder. Enter a web address such as `github.com` or `localhost:3000` and press Enter to open it in your default browser
+- **Files and folders** — Paste an absolute path, a `~/` path or a `file://` URL to open the file, reveal it in its folder or copy its absolute path. Preview local HTML in your default browser with the query and fragment intact.
+- **Web addresses** — Enter `github.com` or `localhost:3000` to open the site, inspect its query parameters or generate a QR code. To reach a local development server from a phone, use a reachable LAN address.
 - **Calculator**: type `12*8+3`, `2^10`, `sqrt(2)` or `200*15%` for an instant result; Enter copies it
 - **Tools and commands**: open any dev tool; pasted JSON, timestamps and the like suggest the matching tool; take a screenshot or open clipboard history
-- Enter opens, `⌘↵` shows in Finder, `Esc` clears and then closes; with an empty box it lists what you used recently
+- **Choose an action** — Use ↑ ↓ or click to preview. Press Enter, double-click the action or use the button at the bottom right to run it. Use `⌘↵` to reveal a file in Finder. In the launcher, `Esc` clears the input and a second press closes the window.
+
+The same file and URL actions are available in Smart Detect, the `⌘K` palette and clipboard details. If the launcher treats a filename like `main.cc` as a web address, select the file search action or type `f main.cc`.
 
 > App icons are currently shown on macOS only; Windows and Linux use a generic icon.
 
@@ -56,13 +59,16 @@ Press `⌥Space` (Windows / Linux: `Ctrl+Alt+Space`) to bring up a search box ne
 | Text | Text diff (inline highlights), regex tester (common pattern library, replace preview), case conversion and word count, translation (free by default, or your own Tencent Cloud / Alibaba Cloud / DeepL key) |
 | Time | Timestamp converter (s, ms, µs, ns, multiple time zones) |
 
+Formatting, minifying and sorting JSON preserve long integers and decimal literals. Use **Translate online** or `⌘/Ctrl+Enter` to submit text. **Translate as I type** is off by default and only reacts to new input. Restoring a draft and switching providers do not send the text.
+
 ### Clipboard history
 
 - Records copied text, images and files automatically; identical content is kept once
 - Search, filter by type, pin items; old items are cleaned up by count and age
 - **Content detection**: JSON, timestamps, JWTs, Base64, URLs, colors… are labelled and open in the matching tool with one click
-- Pop up the panel with a shortcut and press Enter to paste straight into the previous app
-- Skips content that password managers mark as concealed; you can also ignore specific apps
+- **Compare clips** — Start from All Tools or Clipboard History and select two text entries, even across searches. JSON objects align by field and arrays by index. Uncheck the filter to include `requestId` and `timestamp`. Plain text aligns by line. View changes only, swap sides or copy either original.
+- Press Enter in the pop-up panel to copy. With automatic paste enabled on macOS and Windows, ToolTree checks the foreground app and clipboard again before sending the paste shortcut. On Linux the panel copies the selection.
+- On macOS, ToolTree skips content marked as concealed and lets you exclude apps by name.
 
 ### Screenshots
 

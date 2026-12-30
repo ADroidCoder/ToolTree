@@ -1,9 +1,15 @@
 // JSON 的解析、出错位置、转换
+import { isLosslessNumber, parse, stringify } from "lossless-json";
+
+/** 数字保留原始字面量，避免 Android Long、长小数在格式化后被改写。 */
+export function formatJson(value: unknown, indent?: number | string): string {
+  return stringify(value, null, indent) ?? "";
+}
 
 /** 解析失败时算出第几行第几列，界面上好定位 */
 export function parseJson(text: string): { value?: unknown; error?: string } {
   try {
-    return { value: JSON.parse(text) };
+    return { value: parse(text) };
   } catch (e) {
     const msg = (e as Error).message;
     const m = /position (\d+)/.exec(msg);
@@ -15,6 +21,7 @@ export function parseJson(text: string): { value?: unknown; error?: string } {
 }
 
 export function sortKeys(v: unknown): unknown {
+  if (isLosslessNumber(v)) return v;
   if (Array.isArray(v)) return v.map(sortKeys);
   if (v && typeof v === "object") {
     return Object.fromEntries(
@@ -48,7 +55,13 @@ export function toTypeScript(value: unknown, rootName = "Root"): string {
 
   function merge(objs: Record<string, unknown>[]) {
     const keys = new Map<string, unknown[]>();
-    for (const o of objs) for (const [k, v] of Object.entries(o)) keys.set(k, [...(keys.get(k) ?? []), v]);
+    for (const o of objs) {
+      for (const [k, v] of Object.entries(o)) {
+        const values = keys.get(k);
+        if (values) values.push(v);
+        else keys.set(k, [v]);
+      }
+    }
     return { keys, count: objs.length };
   }
 
@@ -58,7 +71,11 @@ export function toTypeScript(value: unknown, rootName = "Root"): string {
     const arrays: unknown[] = [];
     for (const v of values) {
       if (v === null) types.add("null");
-      else if (Array.isArray(v)) arrays.push(...v), types.add("__array");
+      else if (isLosslessNumber(v)) types.add("number");
+      else if (Array.isArray(v)) {
+        for (const item of v) arrays.push(item);
+        types.add("__array");
+      }
       else if (typeof v === "object") objs.push(v as Record<string, unknown>);
       else types.add(typeof v);
     }

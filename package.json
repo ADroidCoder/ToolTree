@@ -1,7 +1,7 @@
 {
   "name": "tooltree",
   "private": true,
-  "version": "0.1.8",
+  "version": "0.1.9",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -21,6 +21,7 @@
     "@tauri-apps/plugin-updater": "^2.14.0",
     "diff": "^9.0.0",
     "js-yaml": "^4.1.0",
+    "lossless-json": "^4.3.4",
     "pinyin-pro": "^3.29.5",
     "qrcode": "^1.5.4"
   },

@@ -27,7 +27,8 @@
     const a = listen("open-palette", () => (app.palette = true));
     const b = listen<{ tool: string | null; input: string | null }>("open-tool", (e) => {
       const { tool, input } = e.payload;
-      if (tool === "clipboard" || tool === "settings" || tool === "home") openPage(tool);
+      if (tool === "clip-compare") openPage("clipboard", true);
+      else if (tool === "clipboard" || tool === "settings" || tool === "home") openPage(tool);
       else if (tool) openTool(tool, input ?? undefined);
     });
     const c = listen<string>("toast", (e) => toast(e.payload, "error"));
@@ -43,6 +44,7 @@
   let needScreenPermission = $state(false);
 
   function onGlobalKey(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing) return;
     const key = e.key.toLowerCase();
     // 重新加载页面没有意义，还会丢掉没保存的输入
     if (e.key === "F5" || (modKey(e) && key === "r")) e.preventDefault();

@@ -3,7 +3,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { File, Image, Pin, Search, Type } from "@lucide/svelte";
+  import { File, Image, Pin, Search, Type, CheckSquare, Square } from "@lucide/svelte";
   import { api, type Clip, type ClipKind } from "../lib/api";
   import { detect } from "../lib/detect";
   import { t } from "../lib/i18n.svelte";
@@ -14,11 +14,15 @@
     compact = false,
     selected = $bindable<Clip | null>(null),
     onActivate,
+    picked,
+    onPick,
   }: {
     /** 面板里用：更紧凑，数字键快速选择 */
     compact?: boolean;
     selected?: Clip | null;
     onActivate: (c: Clip) => void;
+    picked?: number[];
+    onPick?: (c: Clip) => void;
   } = $props();
 
   type Filter = "all" | ClipKind | "pinned";
@@ -31,6 +35,12 @@
   let index = $state(0);
   let input = $state<HTMLInputElement>();
   let listEl = $state<HTMLDivElement>();
+  const criteria = $derived(filter + ":" + search.trim());
+  let applied = $state("");
+  const ready = $derived(applied === criteria);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let paging = false;
+  let action = 0;
 
   const FILTERS: { id: Filter; name: string }[] = [
     { id: "all", name: "全部" },
@@ -51,12 +61,36 @@
   }
 
   let seq = 0;
-  export async function reload() {
+  let pending: { key: string; done: Promise<void> } | undefined;
+
+  function reload() {
+    clearTimeout(timer);
+    const key = criteria;
     const my = ++seq;
+    const done = fetchPage(key, my).finally(() => {
+      if (my === seq) pending = undefined;
+    });
+    pending = { key, done };
+    return done;
+  }
+
+  function ensureCurrent() {
+    clearTimeout(timer);
+    return pending?.key === criteria ? pending.done : reload();
+  }
+
+  async function fetchPage(key: string, my: number) {
+    paging = false;
+    more = false;
     const list = await query(0).catch(() => []);
-    if (my !== seq) return;
-    const keep = selected?.id;
+    if (my !== seq || key !== criteria) return;
+    const keep = ready ? selected?.id : null;
+    if (!ready) {
+      index = 0;
+      listEl?.scrollTo(0, 0);
+    }
     items = list;
+    applied = key;
     more = list.length === PAGE;
     const i = items.findIndex((c) => c.id === keep);
     // 选中的那条还在就继续选中它，被删了就选同一位置的下一条
@@ -65,11 +99,15 @@
   }
 
   async function loadMore() {
-    if (!more) return;
+    if (!more || paging || !ready) return;
+    paging = true;
     const my = seq;
     const list = await query(items.length).catch(() => []);
     if (my !== seq) return;
-    items = [...items, ...list];
+    paging = false;
+    if (!ready) return;
+    const seen = new Set(items.map(c => c.id));
+    items = [...items, ...list.filter(c => !seen.has(c.id))];
     more = list.length === PAGE;
   }
 
@@ -80,6 +118,8 @@
 
   /** 面板每次打开时回到最上面那条 */
   export function reset() {
+    action++;
+    applied = "";
     search = "";
     filter = "all";
     index = 0;
@@ -89,25 +129,62 @@
   }
 
   $effect(() => {
-    void search;
-    void filter;
-    const timer = setTimeout(reload, 80);
+    void criteria;
+    if (ready) return;
+    applied = "";
+    selected = null;
+    if (pending?.key !== criteria) timer = setTimeout(ensureCurrent, 80);
     return () => clearTimeout(timer);
   });
+
+  /** 快速回车先拿到本次查询结果。丢弃已经切换查询、失焦或关闭面板的请求。 */
+  export async function current(position?: number, fullText = false) {
+    const key = criteria;
+    const id = ++action;
+    if (!ready) await ensureCurrent();
+    if (id !== action || key !== criteria || !ready) return null;
+    const c = items[position ?? index];
+    if (!fullText || c?.kind !== "text") return c ?? null;
+    const full = await api.clipGet(c.id);
+    return id === action && ready && selected?.id === c.id ? full : null;
+  }
+
+  export function cancelAction() {
+    action++;
+  }
+
+  function setFilter(next: Filter) {
+    cancelAction();
+    filter = next;
+  }
 
   onMount(() => {
     const un = listen("clips-changed", () => reload());
     return () => {
+      seq++;
+      cancelAction();
       un.then((f) => f());
     };
   });
 
   function select(i: number) {
-    if (!items.length) return;
+    if (!ready || !items.length) return;
+    cancelAction();
     index = Math.max(0, Math.min(items.length - 1, i));
     selected = items[index];
     listEl?.querySelector(`[data-i="${index}"]`)?.scrollIntoView({ block: "nearest" });
     if (index > items.length - 20) loadMore();
+  }
+
+  function pick(c: Clip) {
+    if (c.kind === "text" && ready && (!picked || picked.length < 2 || picked.includes(c.id))) onPick?.(c);
+  }
+
+  async function activate(position?: number) {
+    const c = await current(position);
+    if (!c) return;
+    if (picked) pick(c);
+    else onActivate(c);
   }
 
   async function togglePin(c: Clip) {
@@ -120,16 +197,22 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    const cur = items[index];
+    if (e.isComposing || e.defaultPrevented) return;
+    const cur = ready && items[index];
     if (e.key === "ArrowDown") select(index + 1);
     else if (e.key === "ArrowUp") select(index - 1);
-    else if (e.key === "Enter" && cur) onActivate(cur);
+    else if (e.key === "Enter") {
+      if (!e.repeat) activate();
+    }
     else if (e.key === "Tab") {
       const i = FILTERS.findIndex((f) => f.id === filter);
-      filter = FILTERS[(i + (e.shiftKey ? FILTERS.length - 1 : 1)) % FILTERS.length].id;
-    } else if (modKey(e) && e.key.toLowerCase() === "p" && cur) togglePin(cur);
-    else if (modKey(e) && e.key === "Backspace" && cur) remove(cur);
-    else if (compact && modKey(e) && /^[1-9]$/.test(e.key) && items[Number(e.key) - 1]) onActivate(items[Number(e.key) - 1]);
+      setFilter(FILTERS[(i + (e.shiftKey ? FILTERS.length - 1 : 1)) % FILTERS.length].id);
+    } else if (modKey(e) && e.key.toLowerCase() === "p") {
+      if (cur && !picked) togglePin(cur);
+    } else if (modKey(e) && e.key === "Backspace" && cur && !picked) remove(cur);
+    else if (compact && modKey(e) && /^[1-9]$/.test(e.key)) {
+      if (!e.repeat) activate(Number(e.key) - 1);
+    }
     else return;
     e.preventDefault();
   }
@@ -144,39 +227,60 @@
   }
 </script>
 
+<svelte:window onblur={cancelAction} />
+
 <div class="clips" class:compact>
   <div class="search">
     <Search size={14} />
-    <input bind:this={input} bind:value={search} onkeydown={onKey} placeholder={t("搜索剪贴板历史")} spellcheck="false" />
+    <input bind:this={input} bind:value={search} oninput={cancelAction} onkeydown={onKey} placeholder={t("搜索剪贴板历史")} spellcheck="false" />
   </div>
   <div class="filters">
     {#each FILTERS as f (f.id)}
-      <button class:on={filter === f.id} onclick={() => (filter = f.id)}>{t(f.name)}</button>
+      <button class:on={filter === f.id} onclick={() => setFilter(f.id)}>{t(f.name)}</button>
     {/each}
   </div>
   <div
     class="list"
+    role="listbox"
+    aria-label={t("剪贴板历史")}
+    aria-multiselectable={!!picked}
     bind:this={listEl}
     onscroll={(e) => {
       const el = e.currentTarget;
       if (el.scrollTop + el.clientHeight > el.scrollHeight - 200) loadMore();
     }}
   >
-    {#each items as c, i (c.id)}
+    {#each ready ? items : [] as c, i (c.id)}
       {@const kinds = c.kind === "text" ? detect(c.text).slice(0, 2) : []}
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      {@const checked = picked?.includes(c.id)}
+      {@const blocked = !!picked && (c.kind !== "text" || (!checked && picked.length === 2))}
       <div
         class="item"
-        class:on={i === index}
+        class:on={picked ? checked : i === index}
+        class:cursor={picked && i === index}
+        class:blocked
         data-i={i}
         role="option"
-        tabindex="-1"
-        aria-selected={i === index}
-        onclick={() => select(i)}
-        ondblclick={() => onActivate(c)}
+        tabindex={picked && !blocked ? 0 : -1}
+        aria-disabled={blocked}
+        aria-selected={picked ? checked : i === index}
+        onclick={(e) => {
+          if (blocked) return;
+          select(i);
+          if (picked && e.detail < 2) pick(c);
+        }}
+        onkeydown={(e) => {
+          if (picked && !blocked && !e.isComposing && (e.key === " " || e.key === "Enter")) {
+            e.preventDefault();
+            if (!e.repeat) pick(c);
+          }
+        }}
+        ondblclick={() => { if (!picked && ready) onActivate(c); }}
       >
         <div class="kind">
-          {#if c.kind === "image"}<Image size={14} />{:else if c.kind === "files"}<File size={14} />{:else}<Type size={14} />{/if}
+          {#if picked && c.kind === "text"}
+            {#if checked}<CheckSquare size={16} />{:else}<Square size={16} />{/if}
+          {:else if c.kind === "image"}<Image size={14} />{:else if c.kind === "files"}<File size={14} />{:else}<Type size={14} />{/if}
         </div>
         <div class="main">
           {#if c.kind === "image"}
@@ -195,7 +299,7 @@
         </div>
       </div>
     {:else}
-      <div class="empty">{search || filter !== "all" ? t("没有匹配的记录") : t("还没有记录。复制点什么试试")}</div>
+      {#if ready}<div class="empty">{search || filter !== "all" ? t("没有匹配的记录") : t("还没有记录。复制点什么试试")}</div>{/if}
     {/each}
   </div>
 </div>
@@ -231,6 +335,7 @@
   .filters {
     display: flex;
     gap: 2px;
+    flex-wrap: wrap;
     padding: 0 10px 8px;
     border-bottom: 1px solid var(--border);
   }
@@ -265,6 +370,10 @@
   .item.on {
     background: var(--bg-selected);
   }
+  .item.on .kind { color: var(--accent); }
+  .list[aria-multiselectable="true"] .item:not(.blocked) { cursor: pointer; }
+  .item.blocked { cursor: default; opacity: 0.55; }
+  .clips:focus-within .cursor { box-shadow: inset 0 0 0 1px var(--accent); }
   .kind {
     flex: 0 0 auto;
     padding-top: 2px;
@@ -328,5 +437,9 @@
     padding: 40px 20px;
     color: var(--text-faint);
     text-align: center;
+  }
+  @media (max-width: 980px) {
+    .filters { padding: 0 6px 7px; }
+    .filters button { padding: 0 6px; }
   }
 </style>

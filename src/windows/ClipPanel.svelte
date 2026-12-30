@@ -8,14 +8,17 @@
   import { detect } from "../lib/detect";
   import { t, watchLang } from "../lib/i18n.svelte";
   import { applyTheme, watchSystemTheme } from "../lib/settings.svelte";
-  import { isMac, modKey } from "../lib/util";
+  import { isMac, isWindows, modKey } from "../lib/util";
 
   let list = $state<ReturnType<typeof ClipList>>();
-  let selected = $state<Clip | null>(null);
   let config = $state<Config | null>(null);
   let trusted = $state(true);
+  let error = $state("");
+  let pasting = false;
 
   async function onShow() {
+    pasting = false;
+    error = "";
     list?.reset();
     list?.focus();
     config = await api.configGet().catch(() => null);
@@ -36,21 +39,39 @@
   });
 
   async function paste(c: Clip) {
-    await api.clipPaste(c.id).catch(() => {});
+    if (pasting) return;
+    pasting = true;
+    try {
+      if (!await api.clipPaste(c.id)) pasting = false;
+    } catch (e) {
+      error = t("操作失败：{0}", String(e));
+      pasting = false;
+    }
   }
 
   /** 选中的文本能识别成某种格式时，⌘O 在对应工具里打开 */
   async function openInTool() {
-    if (!selected || selected.kind !== "text") return;
-    const d = detect(selected.text)[0];
-    const full = await api.clipGet(selected.id);
-    api.showMain(d?.tool ?? "case", full?.text.trim() ?? selected.text);
+    const c = await list?.current(undefined, true);
+    if (!c || c.kind !== "text") return;
+    const d = detect(c.text)[0];
+    await api.showMain(d?.tool ?? "case", c.text.trim());
+  }
+
+  async function copySelected() {
+    const c = await list?.current();
+    if (!c) return;
+    await api.clipCopy(c.id);
+    await api.panelHide();
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape") api.panelHide();
-    else if (modKey(e) && e.key.toLowerCase() === "o") openInTool();
-    else if (modKey(e) && e.key.toLowerCase() === "c" && selected && !getSelection()?.toString()) api.clipCopy(selected.id).then(() => api.panelHide());
+    if (e.isComposing || e.defaultPrevented) return;
+    const failed = (err: unknown) => (error = t("操作失败：{0}", String(err)));
+    if (e.key === "Escape") {
+      list?.cancelAction();
+      api.panelHide();
+    } else if (modKey(e) && e.key.toLowerCase() === "o") openInTool().catch(failed);
+    else if (modKey(e) && e.key.toLowerCase() === "c" && !getSelection()?.toString()) copySelected().catch(failed);
     else return;
     e.preventDefault();
   }
@@ -61,6 +82,7 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="panel">
+  {#if error}<div role="alert" class="tool-error">{error}</div>{/if}
   {#if config?.autoPaste && !trusted}
     <div class="banner">
       {t("自动粘贴需要“辅助功能”权限，现在只会复制。")}
@@ -68,10 +90,10 @@
     </div>
   {/if}
   <div class="body">
-    <ClipList bind:this={list} bind:selected compact onActivate={paste} />
+    <ClipList bind:this={list} compact onActivate={paste} />
   </div>
   <div class="foot">
-    <span><kbd>↵</kbd> {config?.autoPaste && trusted ? t("粘贴") : t("复制")}</span>
+    <span><kbd>↵</kbd> {(isMac || isWindows) && config?.autoPaste && trusted ? t("粘贴") : t("复制")}</span>
     <span><kbd>{mod}O</kbd> {t("用工具打开")}</span>
     <span><kbd>{mod}P</kbd> {t("置顶")}</span>
     <button class="ghost icon" title={t("在主窗口中打开")} onclick={() => api.showMain("clipboard").then(() => api.panelHide())}><Maximize2 size={13} /></button>

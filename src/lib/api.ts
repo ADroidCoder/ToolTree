@@ -57,6 +57,8 @@ export interface TranslateConfig {
   deeplKey: string;
 }
 
+export type ConfigPatch = Partial<Omit<Config, "translate">> & { translate?: Partial<TranslateConfig> };
+
 export interface Translated {
   text: string;
   /** 识别出来的原文语言，服务没返回时为空 */
@@ -83,11 +85,12 @@ export interface FileHit {
   path: string;
   name: string;
   dir: boolean;
+  previewUrl?: string;
 }
 
 export const api = {
   configGet: () => invoke<Config>("config_get"),
-  configSet: (config: Config) => invoke<void>("config_set", { config }),
+  configSet: (config: ConfigPatch) => invoke<void>("config_set", { config }),
   /** 录制快捷键期间暂停全局快捷键，录完再恢复 */
   shortcutsPause: (paused: boolean) => invoke<void>("shortcuts_pause", { paused }),
 
@@ -130,6 +133,7 @@ export const api = {
   /** 按文件名搜文件，空格分开的每个词都要包含 */
   launcherFiles: (query: string, limit: number) => invoke<FileHit[]>("launcher_files", { query, limit }),
   launcherPath: (query: string) => invoke<FileHit | null>("launcher_path", { query }),
+  launcherPreview: (query: string) => invoke<void>("launcher_preview", { query }),
   launcherBrowser: (url: string) => invoke<void>("launcher_browser", { url }),
   /** 打开应用、文件；reveal 为 true 时在访达 / 资源管理器里显示 */
   launcherOpen: (path: string, reveal = false) => invoke<void>("launcher_open", { path, reveal }),

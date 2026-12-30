@@ -64,13 +64,19 @@ fn config_get(state: State<AppState>) -> Config {
 }
 
 #[tauri::command]
-fn config_set(app: AppHandle, state: State<AppState>, config: Config) -> CmdResult<()> {
-    config::save(&state.dir, &config)?;
-    *state.config.write().unwrap() = config;
-    state.watcher.prune();
-    let _ = app.emit(clipboard::CHANGED, ());
-    refresh_tray(&app);
-    register_shortcuts(&app)
+fn config_set(app: AppHandle, state: State<AppState>, config: config::Patch) -> CmdResult<()> {
+    let changes = config::update(&state.dir, &state.config, |c| config.apply(c))?;
+    if changes.retention {
+        state.watcher.prune();
+        let _ = app.emit(clipboard::CHANGED, ());
+    }
+    if changes.recording {
+        refresh_tray(&app);
+    }
+    if changes.shortcuts {
+        register_shortcuts(&app)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -146,7 +152,10 @@ fn clip_copy(app: AppHandle, state: State<AppState>, id: i64) -> CmdResult<()> {
 /// 没有辅助功能权限（macOS）或者关了自动粘贴时只复制，返回 false
 #[tauri::command]
 fn clip_paste(app: AppHandle, state: State<AppState>, id: i64) -> CmdResult<bool> {
-    state.watcher.write(id)?;
+    if !app.get_webview_window(PANEL).is_some_and(|w| w.is_focused().unwrap_or(false)) {
+        return Ok(false);
+    }
+    let written = state.watcher.write(id)?;
     let _ = app.emit(clipboard::CHANGED, ());
     let prev = *state.previous.lock().unwrap();
     hide_panel(&app);
@@ -159,8 +168,11 @@ fn clip_paste(app: AppHandle, state: State<AppState>, id: i64) -> CmdResult<bool
         return Ok(false);
     }
     // 等之前的应用回到前台再按粘贴键
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(150));
+        if !platform::can_paste(prev, platform::remember_frontmost(), written, platform::change_count()) {
+            return;
+        }
         if let Err(e) = platform::send_paste() {
             eprintln!("模拟粘贴失败：{e}");
         }
@@ -423,13 +435,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "shot" => shot::start(app),
             "record" => {
                 let state = app.state::<AppState>();
-                let c = {
-                    let mut c = state.config.write().unwrap();
-                    c.clip_enabled = !c.clip_enabled;
-                    c.clone()
-                };
-                let _ = config::save(&state.dir, &c);
-                let _ = app.emit("config-changed", ());
+                match config::update(&state.dir, &state.config, |c| c.clip_enabled = !c.clip_enabled) {
+                    Ok(_) => { let _ = app.emit("config-changed", ()); }
+                    Err(e) => { let _ = app.emit_to(MAIN, "toast", e); }
+                }
                 refresh_tray(app);
             }
             "quit" => app.exit(0),
@@ -544,6 +553,7 @@ pub fn run() {
             launcher::launcher_icon,
             launcher::launcher_files,
             launcher::launcher_path,
+            launcher::launcher_preview,
             launcher::launcher_browser,
             launcher::launcher_open,
         ])

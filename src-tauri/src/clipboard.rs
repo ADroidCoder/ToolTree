@@ -116,7 +116,7 @@ impl Watcher {
     }
 
     /// 把一条历史写回系统剪贴板，并把它移到最前面
-    pub fn write(&self, id: i64) -> Result<(), String> {
+    pub fn write(&self, id: i64) -> Result<Option<i64>, String> {
         let clip = self.store.get(id)?.ok_or("这条记录已经被删除了")?;
         let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
         match clip.kind {
@@ -128,19 +128,17 @@ impl Watcher {
             }
         }
         .map_err(|e| e.to_string())?;
-        self.skip_current();
-        self.store.touch(id)
+        // 返回本次写入的计数，延迟粘贴前可以检查期间是否又复制过其他内容。
+        let seq = platform::change_count();
+        if let Some(s) = seq {
+            self.last_seq.store(s, Ordering::SeqCst);
+        }
+        self.store.touch(id)?;
+        Ok(seq)
     }
 
     /// 写入一段文本（工具里的“复制”按钮）。这种内容照常记进历史
     pub fn write_text(&self, text: &str) -> Result<(), String> {
         Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
-    }
-
-    /// 当前剪贴板的内容是自己写的，不再记录
-    fn skip_current(&self) {
-        if let Some(s) = platform::change_count() {
-            self.last_seq.store(s, Ordering::SeqCst);
-        }
     }
 }

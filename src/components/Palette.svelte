@@ -1,11 +1,13 @@
 <!-- 命令面板：搜索工具；输入或粘贴的内容能识别时，直接推荐对应工具并带上这段内容 -->
 <script lang="ts">
-  import { ClipboardList, Settings, House } from "@lucide/svelte";
+  import { ClipboardList, Columns2, Settings, House, Search } from "@lucide/svelte";
   import type { Component } from "svelte";
   import { app, openPage, openTool } from "../lib/store.svelte";
   import { detect } from "../lib/detect";
   import { t } from "../lib/i18n.svelte";
   import { findTool, searchTools } from "../tools/registry";
+  import { addressFor } from "../lib/launcherAddress";
+  import AddressActions from "./AddressActions.svelte";
 
   interface Item {
     key: string;
@@ -19,10 +21,13 @@
   let index = $state(0);
   let input = $state<HTMLInputElement>();
   let listEl = $state<HTMLDivElement>();
+  const address = $derived(addressFor(q));
+  let menu = $state<ReturnType<typeof AddressActions>>();
 
   const PAGES: Item[] = [
     { key: "p:home", icon: House, title: "全部工具", run: () => openPage("home") },
     { key: "p:clipboard", icon: ClipboardList, title: "剪贴板历史", run: () => openPage("clipboard") },
+    { key: "p:clip-compare", icon: Columns2, title: "剪贴板对比", run: () => openPage("clipboard", true) },
     { key: "p:settings", icon: Settings, title: "设置", run: () => openPage("settings") },
   ];
 
@@ -61,6 +66,11 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.isComposing || e.defaultPrevented) return;
+    if (address && e.key !== "Escape") {
+      menu?.onKey(e);
+      return;
+    }
     if (e.key === "ArrowDown") index = Math.min(items.length - 1, index + 1);
     else if (e.key === "ArrowUp") index = Math.max(0, index - 1);
     else if (e.key === "Enter") run(items[index]);
@@ -73,19 +83,28 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="mask" onclick={close}>
-  <div class="box" onclick={(e) => e.stopPropagation()}>
-    <input bind:this={input} bind:value={q} onkeydown={onKey} placeholder={t("搜索工具，或粘贴内容自动识别")} spellcheck="false" />
-    <div class="list" bind:this={listEl}>
-      {#each items as it, i (it.key)}
-        <button class="row" class:on={i === index} data-i={i} onmouseenter={() => (index = i)} onclick={() => run(it)}>
-          <it.icon size={16} />
-          <span class="title">{it.title}</span>
-          {#if it.sub}<span class="sub">{it.sub}</span>{/if}
-        </button>
-      {:else}
-        <div class="empty">{t("没有找到")}</div>
-      {/each}
+  <div class="box" class:address={!!address} onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === "Escape" && !e.isComposing) close(); }}>
+    <div class="query">
+      <Search size={17} />
+      <input bind:this={input} bind:value={q} onkeydown={onKey} placeholder={t("搜索工具，或粘贴内容自动识别")} spellcheck="false" />
     </div>
+    {#if address}
+      {#key address.value}
+        <AddressActions bind:this={menu} {address} context="palette" onDone={close} />
+      {/key}
+    {:else}
+      <div class="list" bind:this={listEl}>
+        {#each items as it, i (it.key)}
+          <button class="row" class:on={i === index} data-i={i} onmouseenter={() => (index = i)} onclick={() => run(it)}>
+            <it.icon size={16} />
+            <span class="title">{it.title}</span>
+            {#if it.sub}<span class="sub">{it.sub}</span>{/if}
+          </button>
+        {:else}
+          <div class="empty">{t("没有找到")}</div>
+        {/each}
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -101,23 +120,34 @@
     background: rgba(0, 0, 0, 0.3);
   }
   .box {
-    width: min(600px, 90vw);
+    width: min(660px, 90vw);
+    max-height: 82vh;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--bg-menu);
     box-shadow: var(--shadow);
-    overflow: hidden;
+    overflow: auto;
+  }
+  .box.address { background: var(--bg-card); }
+  .query {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 16px;
+    color: var(--text-dim);
+    border-bottom: 1px solid var(--border);
   }
   input {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     height: 48px !important;
-    padding: 0 16px !important;
+    padding: 0 !important;
     border: 0 !important;
-    border-bottom: 1px solid var(--border) !important;
     border-radius: 0 !important;
     background: transparent !important;
     font-size: 15px !important;
   }
+  .address input { font: 13px var(--mono) !important; }
   .list {
     max-height: 50vh;
     overflow-y: auto;

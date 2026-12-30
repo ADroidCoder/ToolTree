@@ -1,15 +1,17 @@
 <!-- 主窗口里的剪贴板历史：左边列表，右边完整内容和“用哪个工具打开” -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { ask } from "@tauri-apps/plugin-dialog";
-  import { Copy, Pin, PinOff, Trash2, ArrowRight } from "@lucide/svelte";
+  import { Copy, Pin, PinOff, Trash2, ArrowRight, Columns2, History } from "@lucide/svelte";
   import ClipList from "./ClipList.svelte";
   import ClipThumb from "./ClipThumb.svelte";
   import { api, type Clip, type Config } from "../lib/api";
   import { detect } from "../lib/detect";
   import { t } from "../lib/i18n.svelte";
-  import { openPage, openTool, toast } from "../lib/store.svelte";
+  import { app, openPage, openTool, toast } from "../lib/store.svelte";
+  import { addressFor } from "../lib/launcherAddress";
+  import AddressActions from "./AddressActions.svelte";
   import { findTool } from "../tools/registry";
   import { formatDateTime, formatSize } from "../lib/util";
 
@@ -18,28 +20,86 @@
   let count = $state(0);
   let config = $state<Config | null>(null);
   let list = $state<ReturnType<typeof ClipList>>();
+  let comparing = $state(false);
+  let picked = $state<number[]>([]);
+  let pair = $state.raw<Clip[]>([]);
+  let revision = $state(0);
+
+  function compare(enabled: boolean) {
+    list?.cancelAction();
+    comparing = enabled;
+    picked = [];
+    pair = [];
+    list?.focus();
+  }
+
+  function togglePick(id: number) {
+    if (picked.includes(id)) picked = picked.filter(x => x !== id);
+    else if (picked.length < 2) picked = [...picked, id];
+  }
+
+  // 列表只保存预览。选中后按 ID 取全文，对比内容不写入工具草稿。
+  $effect(() => {
+    const ids = picked;
+    void revision;
+    if (!ids.length) {
+      pair = [];
+      return;
+    }
+    let stale = false;
+    Promise.all(ids.map(id => api.clipGet(id))).then(rows => {
+      if (stale) return;
+      const text = rows.filter((c): c is Clip => c?.kind === "text");
+      if (text.length !== ids.length) picked = text.map(c => c.id);
+      // 其他记录的变化不应让正在浏览的差异表滚回第一行。
+      if (pair.length !== text.length || text.some((c, i) =>
+        c.id !== pair[i].id || c.time !== pair[i].time || c.text !== pair[i].text || c.source !== pair[i].source)) pair = text;
+    }).catch((err) => {
+      if (stale) return;
+      picked = [];
+      toast(t("操作失败：{0}", String(err)), "error");
+    });
+    return () => { stale = true; };
+  });
 
   // 列表里只有开头一部分文字，选中后取完整内容
   $effect(() => {
     const c = selected;
-    full = c;
-    if (!c || c.kind === "image") return;
+    if (comparing || untrack(() => full?.id) !== c?.id) full = null;
+    if (!c || comparing) return;
+    if (c.kind === "image") {
+      full = c;
+      return;
+    }
     let stale = false;
-    api.clipGet(c.id).then((x) => !stale && x && (full = x));
+    api.clipGet(c.id).then((x) => !stale && x && (full = x)).catch((e) => {
+      if (!stale) toast(t("操作失败：{0}", String(e)), "error");
+    });
     return () => (stale = true);
   });
 
   const detections = $derived(full?.kind === "text" ? detect(full.text) : []);
+  const address = $derived(full && (full.kind === "text" || (full.kind === "files" && full.size === 1))
+    ? addressFor(full.text) : null);
 
   async function refresh() {
     count = await api.clipCount().catch(() => 0);
     config = await api.configGet().catch(() => null);
   }
 
+  $effect(() => {
+    if (!app.compareOnOpen) return;
+    app.compareOnOpen = false;
+    untrack(() => {
+      if (!comparing) compare(true);
+      else list?.focus();
+    });
+  });
+
   onMount(() => {
     refresh();
     list?.focus();
-    const a = listen("clips-changed", refresh);
+    const a = listen("clips-changed", () => { revision++; refresh(); });
     const b = listen("config-changed", refresh);
     return () => {
       a.then((f) => f());
@@ -60,25 +120,46 @@
 
   async function toggleRecording() {
     if (!config) return;
-    await api.configSet({ ...config, clipEnabled: !config.clipEnabled });
-    refresh();
+    try {
+      await api.configSet({ clipEnabled: !config.clipEnabled });
+    } catch (e) {
+      toast(t("操作失败：{0}", String(e)), "error");
+    }
+    await refresh();
   }
 </script>
 
-<div class="page">
+<div class="page" class:comparing>
   <div class="left">
-    <ClipList bind:this={list} bind:selected onActivate={copyClip} />
+    <div class="tabs">
+      <button aria-pressed={!comparing} onclick={() => compare(false)}><History size={14} />{t("历史记录")}</button>
+      <button aria-pressed={comparing} onclick={() => !comparing && compare(true)}><Columns2 size={14} />{t("剪贴板对比")}</button>
+    </div>
+    <ClipList bind:this={list} bind:selected onActivate={copyClip} picked={comparing ? picked : undefined} onPick={(c) => togglePick(c.id)} />
     <div class="foot">
-      <span>{t("{0} 条记录", count)}</span>
-      {#if config}
-        <label class="check"><input type="checkbox" checked={config.clipEnabled} onchange={toggleRecording} />{t("记录剪贴板")}</label>
+      {#if comparing}
+        <span>{t("已选 {0} / 2 条", picked.length)}</span>
+        <button class="ghost link" disabled={!picked.length} onclick={() => (picked = [])}>{t("取消选择")}</button>
+      {:else}
+        <span>{t("{0} 条记录", count)}</span>
+        {#if config}
+          <label class="check"><input type="checkbox" checked={config.clipEnabled} onchange={toggleRecording} />{t("记录剪贴板")}</label>
+        {/if}
+        <button class="ghost link" onclick={() => openPage("settings")}>{t("设置")}</button>
+        <button class="ghost link danger" onclick={clearAll}>{t("清空")}</button>
       {/if}
-      <button class="ghost link" onclick={() => openPage("settings")}>{t("设置")}</button>
-      <button class="ghost link danger" onclick={clearAll}>{t("清空")}</button>
     </div>
   </div>
-  <div class="detail">
-    {#if full}
+  <div class="detail" class:withAddress={!!address}>
+    {#if comparing}
+      {#await import("./ClipComparison.svelte") then { default: Comparison }}
+        {#key picked.join(",")}
+          <Comparison clips={pair.filter(c => picked.includes(c.id))} onClose={() => compare(false)} onRemove={togglePick} />
+        {/key}
+      {:catch err}
+        <div class="tool-error">{t("操作失败：{0}", String(err))}</div>
+      {/await}
+    {:else if full}
       <div class="actions">
         <button class="primary icon" onclick={() => full && copyClip(full)}><Copy size={13} />{t("复制")}</button>
         <button class="icon" onclick={() => full && api.clipPin(full.id, !full.pinned)}>
@@ -91,7 +172,11 @@
         </span>
       </div>
 
-      {#if detections.length}
+      {#if address}
+        {#key address.value}
+          <AddressActions {address} />
+        {/key}
+      {:else if detections.length}
         <div class="detections">
           {#each detections as d (d.tool + d.label)}
             {@const tool = findTool(d.tool)}
@@ -129,9 +214,11 @@
     display: flex;
     height: 100%;
     min-height: 0;
+    container-type: inline-size;
   }
   .left {
-    flex: 0 0 380px;
+    flex: 0 0 clamp(226px, 37%, 380px);
+    min-width: 0;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -140,8 +227,36 @@
   .left > :global(.clips) {
     flex: 1;
   }
+  .tabs {
+    display: flex;
+    margin: 11px 10px 0;
+    padding: 3px;
+    background: var(--bg-side);
+    border-radius: 9px;
+  }
+  .tabs button {
+    flex: 1;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    height: auto;
+    min-height: 29px;
+    font-size: 12px;
+    border: 0;
+    padding: 4px 6px;
+    background: transparent;
+    color: var(--text-dim);
+  }
+  .tabs button[aria-pressed="true"] {
+    color: var(--text);
+    font-weight: 600;
+    background: var(--bg-card);
+    box-shadow: 0 1px 3px #0002;
+  }
   .foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 6px 12px;
@@ -169,9 +284,12 @@
     min-width: 0;
     padding: 14px 18px;
   }
+  .withAddress { overflow-y: auto; }
+  .withAddress .content { min-height: 86px; }
   .actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
   }
   .info {
@@ -229,5 +347,12 @@
   }
   .none {
     margin: auto;
+  }
+  @container (max-width: 730px) {
+    .detail { padding: 8px; }
+    .info { width: 100%; }
+    .actions { gap: 5px; }
+    .actions button { padding: 0 6px; }
+    .foot { gap: 4px; padding: 5px; }
   }
 </style>

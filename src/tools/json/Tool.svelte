@@ -1,12 +1,12 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import yaml from "js-yaml";
+  import { dumpYaml, loadYaml } from "./yaml";
   import Pane from "../../components/Pane.svelte";
   import Seg from "../../components/Seg.svelte";
   import CopyButton from "../../components/CopyButton.svelte";
   import { t } from "../../lib/i18n.svelte";
   import { persisted } from "../../lib/persist.svelte";
-  import { parseJson, sortKeys, toTypeScript } from "./json";
+  import { formatJson, parseJson, sortKeys, toTypeScript } from "./json";
   import type { ToolProps } from "../types";
 
   let { input }: ToolProps = $props();
@@ -25,10 +25,10 @@
     const v = sorted.value ? sortKeys(parsed.value) : parsed.value;
     const ind = indent.value === "tab" ? "\t" : Number(indent.value);
     try {
-      if (mode.value === "minify") return JSON.stringify(v);
-      if (mode.value === "yaml") return yaml.dump(v, { indent: indent.value === "4" ? 4 : 2, lineWidth: -1, noRefs: true });
+      if (mode.value === "minify") return formatJson(v);
+      if (mode.value === "yaml") return dumpYaml(v, indent.value === "4" ? 4 : 2);
       if (mode.value === "ts") return toTypeScript(v);
-      return JSON.stringify(v, null, ind);
+      return formatJson(v, ind);
     } catch (e) {
       return String(e);
     }
@@ -52,7 +52,10 @@
 
   function fromYaml() {
     try {
-      text.value = JSON.stringify(yaml.load(text.value), null, 2);
+      const value = loadYaml(text.value);
+      if (value === undefined) throw new Error(t("请输入 YAML 内容"));
+      text.value = formatJson(value, 2);
+      parsedYamlError = "";
     } catch (e) {
       parsedYamlError = String(e);
       setTimeout(() => (parsedYamlError = ""), 4000);

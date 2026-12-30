@@ -40,6 +40,8 @@ pub struct FileHit {
     pub path: String,
     pub name: String,
     pub dir: bool,
+    #[serde(rename = "previewUrl", skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
 }
 
 pub struct LauncherState {
@@ -342,12 +344,15 @@ pub async fn launcher_path(query: String) -> Result<Option<FileHit>, String> {
 }
 
 fn resolve_path(query: &str, home: &Path) -> Option<FileHit> {
+    let mut file_url = None;
     let path = if query.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
         let url = tauri::Url::parse(query).ok()?;
         if url.host_str().is_some() {
             return None;
         }
-        url.to_file_path().ok()?
+        let path = url.to_file_path().ok()?;
+        file_url = Some(url);
+        path
     } else if let Ok(rest) = Path::new(query).strip_prefix("~") {
         home.join(rest)
     } else {
@@ -358,7 +363,21 @@ fn resolve_path(query: &str, home: &Path) -> Option<FileHit> {
     }
     let meta = std::fs::metadata(&path).ok()?;
     let name = path.file_name().unwrap_or(path.as_os_str()).to_str()?.to_owned();
-    Some(FileHit { path: path.to_str()?.to_owned(), name, dir: meta.is_dir() })
+    // 普通路径里的 #、?、% 是文件名的一部分。只有 file: 地址可以携带网页参数和锚点。
+    let preview_url = if meta.is_file() && path.extension().and_then(|x| x.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml"))
+    {
+        tauri::Url::from_file_path(&path).ok().filter(|url| !url.has_host()).map(|mut url| {
+            if let Some(original) = file_url {
+                url.set_query(original.query());
+                url.set_fragment(original.fragment());
+            }
+            url.to_string()
+        })
+    } else {
+        None
+    };
+    Some(FileHit { path: path.to_str()?.to_owned(), name, dir: meta.is_dir(), preview_url })
 }
 
 /// 按文件名搜文件。query 按空格分成几个词，文件名要包含所有的词
@@ -532,7 +551,7 @@ fn rank(found: Vec<PathBuf>, words: &[String], home: &Path, limit: usize) -> Vec
                     s += 4;
                 }
             }
-            Some((s, FileHit { path: p.to_string_lossy().into_owned(), name, dir: meta.is_dir() }))
+            Some((s, FileHit { path: p.to_string_lossy().into_owned(), name, dir: meta.is_dir(), preview_url: None }))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.len().cmp(&b.1.path.len())));
@@ -545,12 +564,71 @@ fn rank(found: Vec<PathBuf>, words: &[String], home: &Path, limit: usize) -> Vec
 #[tauri::command]
 pub fn launcher_browser(app: AppHandle, url: String) -> Result<(), String> {
     let url = tauri::Url::parse(&url).map_err(err)?;
-    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() || !url.username().is_empty() || url.password().is_some() {
         return Err("无效的网址".into());
     }
     open_browser(url.as_str())?;
     hide(&app, false);
     Ok(())
+}
+
+/// 单独验证文件，网页入口仍只接受 HTTP(S)。用 HTTPS 的默认应用预览，避开 HTML 的编辑器关联。
+#[tauri::command]
+pub async fn launcher_preview(app: AppHandle, query: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let url = resolve_path(&query, &home_dir()).and_then(|f| f.preview_url).ok_or("找不到本地 HTML 文件")?;
+        preview_html(&url)
+    }).await.map_err(err)??;
+    hide(&app, false);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn preview_html(url: &str) -> Result<(), String> {
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    let workspace = NSWorkspace::sharedWorkspace();
+    // 只查询协议关联，不访问这个地址。
+    let https = NSURL::URLWithString(&NSString::from_str("https://example.com")).ok_or("无效的网址")?;
+    let browser = workspace.URLForApplicationToOpenURL(&https).ok_or("找不到默认浏览器")?;
+    let target = NSURL::URLWithString(&NSString::from_str(url)).ok_or("无效的文件地址")?;
+    workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
+        &NSArray::from_slice(&[&*target]), &browser, &NSWorkspaceOpenConfiguration::configuration(), None,
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+fn preview_html(url: &str) -> Result<(), String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE};
+    let scheme: Vec<u16> = "https".encode_utf16().chain([0]).collect();
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    // AssocQueryStringW 返回的长度包含末尾的 NUL。只使用系统提供的可执行文件路径。
+    let status = unsafe {
+        AssocQueryStringW(ASSOCF_IS_PROTOCOL | ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, scheme.as_ptr(),
+            std::ptr::null(), buf.as_mut_ptr(), &mut len)
+    };
+    if status != 0 || len <= 1 || len as usize > buf.len() {
+        return Err("找不到默认浏览器".into());
+    }
+    let mut cmd = Command::new(OsString::from_wide(&buf[..len as usize - 1]));
+    cmd.arg(url);
+    spawn(cmd)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn preview_html(url: &str) -> Result<(), String> {
+    let out = Command::new("xdg-mime").args(["query", "default", "x-scheme-handler/https"]).output().map_err(err)?;
+    let desktop = std::str::from_utf8(&out.stdout).map_err(err)?.trim();
+    if !out.status.success() || !desktop.ends_with(".desktop") || desktop.starts_with('-') || desktop.contains('/') {
+        return Err("找不到默认浏览器".into());
+    }
+    let mut cmd = Command::new("gtk-launch");
+    cmd.arg(desktop).arg(url);
+    spawn(cmd)
 }
 
 #[cfg(not(windows))]
@@ -573,8 +651,9 @@ fn open_browser(url: &str) -> Result<(), String> {
 /// 打开应用、文件；reveal 为 true 时在访达 / 资源管理器里显示
 #[tauri::command]
 pub fn launcher_open(app: AppHandle, path: String, reveal: bool) -> Result<(), String> {
+    if reveal { reveal_path(&path)? } else { open_path(&path)? }
     hide(&app, false);
-    if reveal { reveal_path(&path) } else { open_path(&path) }
+    Ok(())
 }
 
 fn spawn(mut cmd: Command) -> Result<(), String> {
@@ -656,7 +735,19 @@ mod tests {
             assert_eq!(Path::new(&hit.path), file);
             assert_eq!(hit.name, "测试 #1+2%.html");
             assert!(!hit.dir);
+            let preview = tauri::Url::parse(&hit.preview_url.unwrap()).unwrap();
+            assert_eq!(preview.to_file_path().unwrap(), file);
+            assert_eq!(preview.query(), (query == url.as_str()).then_some("preview=true"));
+            assert_eq!(preview.fragment(), (query == url.as_str()).then_some("section"));
         }
+        for name in ["demo.HTM", "index.XHTML", "readme.txt", "page.html.exe", "网页.html"] {
+            let p = home.join(name);
+            std::fs::write(&p, b"").unwrap();
+            let hit = resolve_path(p.to_str().unwrap(), &home).unwrap();
+            assert_eq!(hit.preview_url.is_some(), matches!(name, "demo.HTM" | "index.XHTML" | "网页.html"));
+        }
+        std::fs::create_dir(home.join("folder.html")).unwrap();
+        assert!(resolve_path("~/folder.html", &home).unwrap().preview_url.is_none());
         assert!(resolve_path("~/.docs/", &home).unwrap().dir);
         assert!(resolve_path("~/missing", &home).is_none());
         assert!(resolve_path("file://remote/share/file", &home).is_none());

@@ -1,13 +1,70 @@
 <!-- 首页：粘贴任意内容自动识别，下面是全部工具 -->
 <script lang="ts">
-  import { ArrowRight, Sparkles } from "@lucide/svelte";
-  import { app, openTool } from "../lib/store.svelte";
+  import { ArrowRight, ClipboardList, FolderOpen, Search, Sparkles, X } from "@lucide/svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { app, openPage, openTool, toast } from "../lib/store.svelte";
+  import { addressFor } from "../lib/launcherAddress";
+  import AddressActions from "./AddressActions.svelte";
   import { detect } from "../lib/detect";
   import { t } from "../lib/i18n.svelte";
   import { TOOLS, findTool } from "../tools/registry";
   import { CATEGORIES } from "../tools/types";
 
   let text = $state("");
+  let field = $state<HTMLTextAreaElement>();
+  let mode = $state<"auto" | "path" | "web">("auto");
+  const address = $derived(addressFor(text));
+  const active = $derived(address?.kind ?? mode);
+  let menu = $state<ReturnType<typeof AddressActions>>();
+  const drafts = { auto: "", path: "", web: "" };
+
+  // 路径常比单行更宽。按实际换行高度展开，超过四行后在框内滚动。
+  let fieldWidth = $state(0);
+  $effect(() => {
+    void fieldWidth;
+    void text;
+    if (!field) return;
+    field.style.height = "";
+    if (address) {
+      field.style.height = "auto";
+      field.style.height = Math.min(field.scrollHeight, 88) + "px";
+    }
+  });
+
+  function switchMode(next: typeof mode) {
+    drafts[active] = text;
+    mode = next;
+    text = drafts[next];
+    field?.focus();
+    field?.select();
+  }
+
+  function clear() {
+    drafts[active] = "";
+    text = "";
+    mode = "auto";
+    field?.focus();
+  }
+
+  async function browse() {
+    try {
+      const path = await open({ multiple: false, directory: false });
+      if (path) {
+        mode = "path";
+        text = path;
+        field?.focus();
+      }
+    } catch (e) {
+      toast(t("操作失败：{0}", String(e)), "error");
+    }
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key === "Escape") {
+      clear();
+    } else if (address && !e.shiftKey) menu?.onKey(e);
+  }
   const detections = $derived(detect(text));
   const recents = $derived(app.recents.map(findTool).filter((x) => x !== undefined).slice(0, 6));
 </script>
@@ -16,9 +73,30 @@
   <header data-tauri-drag-region></header>
   <div class="content">
     <section class="smart">
-      <div class="title"><Sparkles size={15} />{t("智能识别")}</div>
-      <textarea class="mono" rows="3" spellcheck="false" bind:value={text} placeholder={t("粘贴任意内容：JSON、时间戳、JWT、Base64、网址、颜色……自动推荐合适的工具")}></textarea>
-      {#if text.trim()}
+      <div class="smart-head">
+        <button class="title" onclick={() => switchMode("auto")}><Sparkles size={16} />{t("智能识别")}</button>
+        <div class="modes">
+          <button aria-pressed={active === "path"} onclick={() => switchMode("path")}>{t(address?.kind === "path" && /\.html?([?#]|$)/i.test(address.value) ? "HTML 文件" : "文件")}</button>
+          <button aria-pressed={active === "web"} onclick={() => switchMode("web")}>{t("网址")}</button>
+          <button onclick={() => openPage("clipboard", true)}><ClipboardList size={14} />{t("剪贴板对比")}</button>
+        </div>
+      </div>
+      <div class="entry">
+        <Search size={16} />
+        <textarea class="mono" rows={active === "auto" ? 2 : 1} spellcheck="false" bind:this={field} bind:clientWidth={fieldWidth} bind:value={text}
+          onkeydown={onKey} aria-label={t("智能识别")}
+          placeholder={active === "path" ? t("粘贴文件路径、目录或 file:// 地址") : active === "web" ? t("输入网址或本地开发地址") : t("粘贴路径、网址、JSON、时间戳等内容，自动推荐操作")}></textarea>
+        {#if text}
+          <button class="ghost icon" title={t("清空")} onclick={clear}><X size={15} /></button>
+        {:else if active === "path"}
+          <button class="icon" onclick={browse}><FolderOpen size={14} />{t("选择文件")}</button>
+        {/if}
+      </div>
+      {#if address}
+        {#key address.value}
+          <AddressActions bind:this={menu} {address} />
+        {/key}
+      {:else if text.trim() && (mode === "auto" || detections.length)}
         <div class="dets">
           {#each detections as d (d.tool + d.label)}
             {@const tool = findTool(d.tool)}
@@ -80,28 +158,75 @@
     padding: 0 28px 28px;
   }
   .smart {
-    padding: 14px 16px;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--bg-card);
+    overflow: hidden;
   }
-  .title {
+  .smart-head, .title, .entry, .modes, .modes button {
     display: flex;
     align-items: center;
+  }
+  .smart-head {
+    justify-content: space-between;
+    padding: 12px 16px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .title, .modes button {
     gap: 6px;
-    margin-bottom: 10px;
-    color: var(--accent);
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+  }
+  .title {
+    color: var(--text);
     font-weight: 600;
+    padding: 0;
+    font-size: 14px;
+  }
+  .title :global(svg) { color: var(--accent); }
+  .modes {
+    padding: 3px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--bg-side) 55%, var(--bg-card));
+  }
+  .modes button:hover { color: var(--text); }
+  .modes button[aria-pressed="true"] {
+    color: var(--text);
+    background: var(--bg-card);
+    border-radius: 7px;
+    font-weight: 600;
+    box-shadow: 0 1px 3px #0002;
+  }
+  .entry {
+    border-top: 1px solid var(--border);
+    gap: 10px;
+    padding: 10px 16px;
+    color: var(--text-dim);
+  }
+  .entry:focus-within { color: var(--accent); }
+  .entry button { padding: 0 7px; }
+  .smart > :global(.addresses) {
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
   }
   .smart textarea {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    padding: 4px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     resize: vertical;
   }
   .dets {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    margin-top: 10px;
+    padding: 0 16px 12px;
   }
   .det {
     display: flex;

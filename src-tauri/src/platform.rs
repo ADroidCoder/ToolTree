@@ -4,7 +4,7 @@
 //! 计数变了才去读内容。Linux 上没有这样的计数，返回 None，由调用方比较文本内容。
 
 /// 之前在前台的应用，粘贴时要切回去
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Previous {
     #[cfg(target_os = "macos")]
     Pid(i32),
@@ -162,6 +162,30 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// 原窗口和剪贴板必须都能确认仍是刚才的目标。
+pub fn can_paste(target: Previous, active: Previous, written: Option<i64>, current: Option<i64>) -> bool {
+    target != Previous::None && target == active && written.is_some() && written == current
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_needs_the_same_foreground_target_and_clipboard() {
+        #[cfg(target_os = "macos")]
+        let (a, b) = (Previous::Pid(101), Previous::Pid(102));
+        #[cfg(windows)]
+        let (a, b) = (Previous::Hwnd(101), Previous::Hwnd(102));
+        assert!(can_paste(a, a, Some(3), Some(3)));
+        assert!(!can_paste(a, b, Some(3), Some(3)));
+        assert!(!can_paste(a, Previous::None, Some(3), Some(3)));
+        assert!(!can_paste(Previous::None, Previous::None, Some(3), Some(3)));
+        assert!(!can_paste(a, a, Some(3), Some(4)));
+        assert!(!can_paste(a, a, None, None));
+    }
+}
 
 /// 模拟按下粘贴键（macOS 上 ⌘V，其他系统 Ctrl+V）
 pub fn send_paste() -> Result<(), String> {

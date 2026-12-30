@@ -4,13 +4,14 @@
   import { onMount, type Component } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { homeDir } from "@tauri-apps/api/path";
-  import { AppWindow, Calculator, ClipboardList, File, Folder, FolderOpen, Globe, House, Scissors, Search, Settings } from "@lucide/svelte";
+  import { AppWindow, Calculator, ClipboardList, Columns2, File, Folder, House, Scissors, Search, Settings } from "@lucide/svelte";
   import { api, type AppEntry, type FileHit } from "../lib/api";
   import { calc, groupDigits } from "../lib/calc";
   import { detect } from "../lib/detect";
   import { i18n, t, watchLang } from "../lib/i18n.svelte";
   import { forget, iconUrl, markUsed, recent, shortPath, usageBoost, type Used } from "../lib/launcher";
-  import { pathQuery, webAddress } from "../lib/launcherAddress";
+  import { addressFor, looksLikeFilename } from "../lib/launcherAddress";
+  import AddressActions from "../components/AddressActions.svelte";
   import { best, keys, type Keys } from "../lib/match";
   import { applyTheme, watchSystemTheme } from "../lib/settings.svelte";
   import { isMac, modKey } from "../lib/util";
@@ -82,6 +83,7 @@
       run: () => hideThen(() => setTimeout(() => api.shotStart(false), 120)),
     },
     { id: "clipboard", name: "剪贴板历史", icon: ClipboardList, words: ["clipboard", "jianqieban", "jqb"], run: () => api.showMain("clipboard") },
+    { id: "clip-compare", name: "剪贴板对比", icon: Columns2, words: ["compare clips", "clipboard diff", "duibi", "jqbdb"], run: () => api.showMain("clip-compare") },
     { id: "home", name: "打开 ToolTree", icon: House, words: ["tooltree", "main"], run: () => api.showMain("home") },
     { id: "settings", name: "ToolTree 设置", icon: Settings, words: ["settings", "preferences", "shezhi", "sz"], run: () => api.showMain("settings") },
   ];
@@ -93,28 +95,19 @@
   // 文件：停顿一下再搜，打字时不用每个字搜一次
   const fileMode = $derived(FILE_PREFIX.test(q));
   const fileQuery = $derived(q.replace(FILE_PREFIX, "").trim());
-  const path = $derived(pathQuery(fileQuery));
-  const url = $derived(!fileMode && !path ? webAddress(fileQuery) : null);
-  let browserError = $state("");
+  const address = $derived(addressFor(fileQuery, fileMode));
+  let menu = $state<ReturnType<typeof AddressActions>>();
+  const calculation = $derived(!address && !fileMode && fileQuery ? calc(fileQuery) : null);
+  const detected = $derived(!address && !fileMode ? detect(fileQuery) : []);
   let fileSeq = 0;
   $effect(() => {
     const fq = fileQuery;
     const limit = fileMode ? 40 : LIMIT.file;
     const my = ++fileSeq;
     // 一个汉字就能搜，英文至少两个字母
-    if (url || (!path && fq.length < 2 && !/[㐀-鿿]/.test(fq))) {
+    if (address || calculation || detected.some((d) => d.tool === "json") || (fq.length < 2 && !/[㐀-鿿]/.test(fq))) {
       files = [];
       filesFor = "";
-      return;
-    }
-    if (path) {
-      // 直接查路径，不用等文件名搜索的防抖时间。
-      filesFor = "";
-      api.launcherPath(path).catch(() => null).then((hit) => {
-        if (my !== fileSeq) return;
-        files = hit ? [hit] : [];
-        filesFor = fq;
-      });
       return;
     }
     const timer = setTimeout(async () => {
@@ -161,22 +154,6 @@
       },
       reveal: () => api.launcherOpen(f.path, true),
     };
-  }
-
-  function pathItems(f: FileHit): Item[] {
-    const item = fileItem(f, "file", 0);
-    item.title = t(f.dir ? "打开文件夹" : "打开文件");
-    item.sub = f.name;
-    if (f.dir) return [item];
-    return [item, {
-      key: "reveal:" + f.path,
-      group: "file",
-      title: t("打开所在文件夹"),
-      sub: shortPath(f.path.slice(0, -f.name.length), home),
-      icon: FolderOpen,
-      score: 0,
-      run: item.reveal!,
-    }];
   }
 
   function toolItem(id: string, group: Group, score: number, input?: string): Item | null {
@@ -230,23 +207,11 @@
   const items = $derived.by((): Item[] => {
     const s = q.trim();
     if (!s) return recent(LIMIT.recent).map(recentItem).filter((x) => x !== null);
-    if (path) return filesFor === fileQuery && files.length ? pathItems(files[0]) : [];
+    if (address) return [];
     const out: Item[] = [];
 
     if (!fileMode) {
-      if (url) {
-        const address = url;
-        out.push({
-          key: "browser",
-          group: "detect",
-          title: t("在浏览器中打开"),
-          sub: address,
-          icon: Globe,
-          score: 1000,
-          run: () => api.launcherBrowser(address).catch(() => (browserError = address)),
-        });
-      }
-      const r = calc(s);
+      const r = calculation;
       if (r) {
         out.push({
           key: "calc",
@@ -258,11 +223,10 @@
           run: () => api.copyText(r.text).then(() => api.launcherHide()),
         });
       }
-      for (const d of detect(s).slice(0, LIMIT.detect)) {
+      for (const d of detected.slice(0, LIMIT.detect)) {
         const it = toolItem(d.tool, "detect", 900, s);
         if (it) out.push({ ...it, key: "detect:" + d.tool + d.label, title: `${t(d.label)} → ${it.title}`, sub: d.preview });
       }
-      if (url) return out;
 
       // 应用、工具、命令按各自最高分决定哪组排前面
       const groups: Item[][] = [];
@@ -311,7 +275,7 @@
   $effect(() => {
     void q;
     index = 0;
-    browserError = "";
+    listEl?.scrollTo(0, 0);
   });
 
   $effect(() => {
@@ -361,7 +325,11 @@
 
   function onKey(e: KeyboardEvent) {
     // 输入法还在选字时的回车、方向键是给输入法的
-    if (e.isComposing) return;
+    if (e.isComposing || e.defaultPrevented) return;
+    if (address && e.key !== "Escape") {
+      if (!(e.target instanceof HTMLButtonElement)) menu?.onKey(e);
+      return;
+    }
     const ctrl = isMac && e.ctrlKey;
     if (e.key === "ArrowDown" || (ctrl && e.key === "n")) move(1);
     else if (e.key === "ArrowUp" || (ctrl && e.key === "p")) move(-1);
@@ -378,7 +346,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="launcher">
+<div class="launcher" class:address={!!address}>
   <div class="bar">
     <Search size={18} />
     <input
@@ -390,52 +358,57 @@
     />
   </div>
 
-  <div class="list" bind:this={listEl}>
-    {#each items as it, i (it.key)}
-      {#if firstOfGroup.has(it.key)}
-        <div class="group">{t(GROUP_NAMES[it.group])}</div>
-      {/if}
-      <button class="row" class:on={i === index} class:calc={it.group === "calc"} data-i={i} onmousemove={() => (index = i)} onclick={() => run(it)}>
-        <span class="icon">
-          {#if it.path}
-            {#await iconUrl(it.path)}
-              <it.icon size={18} />
-            {:then url}
-              {#if url}<img src={url} alt="" />{:else}<it.icon size={18} />{/if}
-            {/await}
-          {:else}
-            <it.icon size={18} />
-          {/if}
-        </span>
-        <span class="title">{it.title}</span>
-        {#if it.sub}<span class="sub" class:parent={it.key.startsWith("reveal:")} title={it.sub}><bdi>{it.sub}</bdi></span>{/if}
-      </button>
-    {:else}
-      <div class="empty">
-        {#if path}
-          {filesFor === fileQuery ? t("找不到文件或文件夹") : t("正在查找…")}
-        {:else if q.trim()}
-          {t("没有找到")}
-        {:else}
-          {t("输入应用名、文件名、工具名，或者 12*8+3 这样的算式")}
-          <small>{t("以“f ”开头只搜文件")}</small>
+  {#if address}
+    {#key address.value}
+      <AddressActions bind:this={menu} {address} context="launcher"
+        onFileSearch={looksLikeFilename(fileQuery) ? () => { q = "f " + fileQuery; input?.focus(); } : undefined} />
+    {/key}
+  {:else}
+    <div class="list" bind:this={listEl}>
+      {#each items as it, i (it.key)}
+        {#if firstOfGroup.has(it.key)}
+          <div class="group">{t(GROUP_NAMES[it.group])}</div>
         {/if}
-      </div>
-    {/each}
-  </div>
+        <button class="row" class:on={i === index} class:calc={it.group === "calc"} data-i={i} onmousemove={() => (index = i)} onclick={() => run(it)}>
+          <span class="icon">
+            {#if it.path}
+              {#await iconUrl(it.path)}
+                <it.icon size={18} />
+              {:then url}
+                {#if url}<img src={url} alt="" />{:else}<it.icon size={18} />{/if}
+              {/await}
+            {:else}
+              <it.icon size={18} />
+            {/if}
+          </span>
+          <span class="title">{it.title}</span>
+          {#if it.sub}<span class="sub" title={it.sub}><bdi>{it.sub}</bdi></span>{/if}
+        </button>
+      {:else}
+        <div class="empty">
+          {#if q.trim()}
+            {t("没有找到")}
+          {:else}
+            {t("输入应用名、文件名、工具名，或者 12*8+3 这样的算式")}
+            <small>{t("以“f ”开头只搜文件")}</small>
+          {/if}
+        </div>
+      {/each}
+    </div>
 
-  <div class="foot">
-    {#if browserError && browserError === url}
-      <span role="alert">{t("无法打开浏览器")}</span>
-    {:else if selected}
-      <span><kbd>↵</kbd> {selected.group === "calc" ? t("复制") : t("打开")}</span>
-      {#if selected.reveal}<span><kbd>{mod}↵</kbd> {isMac ? t("在访达中显示") : t("打开所在文件夹")}</span>{/if}
-    {/if}
-    <span class="right"><kbd>esc</kbd> {q ? t("清空") : t("关闭")}</span>
-  </div>
+    <div class="foot">
+      {#if selected}
+        <span><kbd>↵</kbd> {selected.group === "calc" ? t("复制") : t("打开")}</span>
+        {#if selected.reveal}<span><kbd>{mod}↵</kbd> {isMac ? t("在访达中显示") : t("打开所在文件夹")}</span>{/if}
+      {/if}
+      <span class="right"><kbd>esc</kbd> {q ? t("清空") : t("关闭")}</span>
+    </div>
+  {/if}
 </div>
 
 <style>
+  .address { background: var(--bg-card); }
+  .address .bar input { font: 14px var(--mono) !important; }
   .launcher {
     display: flex;
     flex-direction: column;
@@ -528,9 +501,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .sub.parent {
-    direction: rtl;
   }
   .empty {
     display: flex;

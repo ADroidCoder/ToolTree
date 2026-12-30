@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -39,6 +40,74 @@ pub struct TranslateConfig {
     pub deepl_key: String,
 }
 
+/// 每次只写界面实际改动的字段，不能用页面打开时的配置覆盖托盘上的新选择。
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Patch {
+    launcher_shortcut: Option<String>,
+    clip_shortcut: Option<String>,
+    shot_shortcut: Option<String>,
+    clip_enabled: Option<bool>,
+    clip_max: Option<i64>,
+    clip_days: Option<i64>,
+    auto_paste: Option<bool>,
+    ignore_apps: Option<Vec<String>>,
+    #[serde(default)]
+    translate: TranslatePatch,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TranslatePatch {
+    provider: Option<String>,
+    tencent_id: Option<String>,
+    tencent_key: Option<String>,
+    aliyun_id: Option<String>,
+    aliyun_secret: Option<String>,
+    deepl_key: Option<String>,
+}
+
+impl Patch {
+    pub fn apply(self, c: &mut Config) {
+        if let Some(v) = self.launcher_shortcut { c.launcher_shortcut = v; }
+        if let Some(v) = self.clip_shortcut { c.clip_shortcut = v; }
+        if let Some(v) = self.shot_shortcut { c.shot_shortcut = v; }
+        if let Some(v) = self.clip_enabled { c.clip_enabled = v; }
+        if let Some(v) = self.clip_max { c.clip_max = v; }
+        if let Some(v) = self.clip_days { c.clip_days = v; }
+        if let Some(v) = self.auto_paste { c.auto_paste = v; }
+        if let Some(v) = self.ignore_apps { c.ignore_apps = v; }
+        let t = &mut c.translate;
+        if let Some(v) = self.translate.provider { t.provider = v; }
+        if let Some(v) = self.translate.tencent_id { t.tencent_id = v; }
+        if let Some(v) = self.translate.tencent_key { t.tencent_key = v; }
+        if let Some(v) = self.translate.aliyun_id { t.aliyun_id = v; }
+        if let Some(v) = self.translate.aliyun_secret { t.aliyun_secret = v; }
+        if let Some(v) = self.translate.deepl_key { t.deepl_key = v; }
+    }
+}
+
+pub struct Changes {
+    pub shortcuts: bool,
+    pub retention: bool,
+    pub recording: bool,
+}
+
+/// 托盘和所有窗口共用写锁，文件保存成功后才替换当前配置。
+pub fn update(dir: &Path, config: &RwLock<Config>, edit: impl FnOnce(&mut Config)) -> Result<Changes, String> {
+    let mut old = config.write().unwrap();
+    let mut next = old.clone();
+    edit(&mut next);
+    let changes = Changes {
+        shortcuts: old.launcher_shortcut != next.launcher_shortcut || old.clip_shortcut != next.clip_shortcut || old.shot_shortcut != next.shot_shortcut,
+        retention: old.clip_max != next.clip_max || old.clip_days != next.clip_days,
+        recording: old.clip_enabled != next.clip_enabled,
+    };
+    save(dir, &next)?;
+    *old = next;
+    Ok(changes)
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -69,11 +138,52 @@ pub fn load(dir: &Path) -> Config {
         .unwrap_or_default()
 }
 
-pub fn save(dir: &Path, c: &Config) -> Result<(), String> {
+fn save(dir: &Path, c: &Config) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let s = serde_json::to_string_pretty(c).map_err(|e| e.to_string())?;
     // 先写临时文件再改名，写到一半退出也不会把配置弄坏
     let tmp = dir.join("config.json.tmp");
     fs::write(&tmp, s).map_err(|e| e.to_string())?;
     fs::rename(tmp, path(dir)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_provider_preserves_recording_setting_and_keys_on_disk() {
+        let dir = std::env::temp_dir().join(format!("tooltree-config-{}", std::process::id()));
+        let config = RwLock::new(Config::default());
+        let paused = update(&dir, &config, |c| {
+            c.clip_enabled = false;
+            c.translate.deepl_key = "demo".into();
+        }).unwrap();
+        assert!(paused.recording);
+        let change: Patch = serde_json::from_str(r#"{"translate":{"provider":"deepl"}}"#).unwrap();
+        let changes = update(&dir, &config, |c| change.apply(c)).unwrap();
+        assert!(!changes.recording && !changes.retention && !changes.shortcuts);
+        let saved = load(&dir);
+        assert!(!saved.clip_enabled);
+        assert_eq!(saved.translate.deepl_key, "demo");
+        assert_eq!(saved.translate.provider, "deepl");
+        let change: Patch = serde_json::from_str(r#"{"clipDays":0,"launcherShortcut":""}"#).unwrap();
+        let changes = update(&dir, &config, |c| change.apply(c)).unwrap();
+        assert!(changes.shortcuts && changes.retention && !changes.recording);
+        assert_eq!(load(&dir).clip_days, 0);
+        assert!(load(&dir).launcher_shortcut.is_empty());
+        assert!(!load(&dir).clip_enabled);
+        fs::remove_file(path(&dir)).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_save_keeps_active_config() {
+        let file = std::env::temp_dir().join(format!("tooltree-config-file-{}", std::process::id()));
+        fs::write(&file, b"").unwrap();
+        let config = RwLock::new(Config::default());
+        assert!(update(&file, &config, |c| c.clip_enabled = false).is_err());
+        assert!(config.read().unwrap().clip_enabled);
+        fs::remove_file(file).unwrap();
+    }
 }

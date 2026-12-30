@@ -1,7 +1,28 @@
 /** 路径由系统端解析，普通路径里的 %、#、+ 等字符要原样保留。 */
 export function pathQuery(input: string): string | null {
   const s = input.trim().replace(/^(["'])(.*)\1$/, "$2");
+  if (/[\r\n\0]/.test(s)) return null;
   return /^(?:file:\/|\/|~(?:[\\/]|$)|[a-z]:[\\/])/i.test(s) ? s : null;
+}
+
+export type Address = { kind: "path"; value: string } | { kind: "web"; value: string };
+
+/** 所有入口共用同一套判断。f 前缀禁用网址识别，仍可直接定位绝对路径。 */
+export function addressFor(input: string, filesOnly = false): Address | null {
+  const path = pathQuery(input);
+  if (path) return { kind: "path", value: path };
+  const url = !filesOnly && webAddress(input);
+  return url ? { kind: "web", value: url } : null;
+}
+
+export function isLoopback(hostname: string) {
+  return hostname === "localhost" || hostname.endsWith(".localhost") ||
+    /^127(?:\.\d{1,3}){3}$/.test(hostname) || hostname === "[::1]" || hostname === "0.0.0.0" || hostname === "[::]";
+}
+
+/** 裸域名也可能是源文件或设计稿，提供显式的文件搜索入口。 */
+export function looksLikeFilename(input: string) {
+  return /^[^\s/:?#]+\.(cc|ai|dev|me|info)$/i.test(input.trim());
 }
 
 /** 无协议时只补全常见域名和本地开发地址，避免把文件名、算式当作网址。 */

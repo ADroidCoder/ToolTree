@@ -34,12 +34,14 @@ export const app = $state({
   /** 交给工具的输入。每次打开换一个 key，同一个工具也会重新加载这段输入 */
   handoff: null as { tool: string; input: string; key: string } | null,
   palette: false,
+  compareOnOpen: false,
   favorites: readList("tooltree.favorites"),
   recents: readList("tooltree.recents"),
   toasts: [] as Toast[],
 });
 
 export function openTool(id: string, input?: string) {
+  app.palette = false;
   app.page = "tool";
   app.tool = id;
   app.handoff = input === undefined ? null : { tool: id, input, key: uid() };
@@ -47,8 +49,10 @@ export function openTool(id: string, input?: string) {
   writeList("tooltree.recents", app.recents);
 }
 
-export function openPage(p: Exclude<Page, "tool">) {
+export function openPage(p: Exclude<Page, "tool">, compare = false) {
+  app.palette = false;
   app.page = p;
+  app.compareOnOpen = p === "clipboard" && compare;
 }
 
 export function toggleFavorite(id: string) {

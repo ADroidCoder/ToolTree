@@ -4,7 +4,7 @@
   import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
   import ShortcutInput from "./ShortcutInput.svelte";
   import Seg from "./Seg.svelte";
-  import { api, type Config } from "../lib/api";
+  import { api, type Config, type ConfigPatch } from "../lib/api";
   import { i18n, setLang, t, type Lang } from "../lib/i18n.svelte";
   import { setTheme, settings, type Theme } from "../lib/settings.svelte";
   import { toast } from "../lib/store.svelte";
@@ -40,14 +40,15 @@
     };
   });
 
-  async function save(patch: Partial<Config>) {
+  async function save(patch: ConfigPatch) {
     if (!config) return;
-    const next = { ...config, ...patch };
-    config = next;
+    config = { ...config, ...patch, translate: { ...config.translate, ...patch.translate } };
     try {
-      await api.configSet(next);
+      await api.configSet(patch);
     } catch (e) {
-      toast(t("快捷键注册失败，可能被其他应用占用了：\n{0}", String(e)), "error");
+      const shortcut = Object.keys(patch).some(k => k.endsWith("Shortcut"));
+      toast(t(shortcut ? "快捷键注册失败，可能被其他应用占用了：\n{0}" : "操作失败：{0}", String(e)), "error");
+      await load();
     }
   }
 
@@ -141,32 +142,32 @@
         <h2>{t("翻译")}</h2>
         <div class="row">
           <span>{t("翻译服务")}<small>{t("免费的不用密钥；国内连不上 Google 时会自动换成 MyMemory，它每天有免费额度")}</small></span>
-          <select value={tc.provider || "free"} onchange={(e) => save({ translate: { ...tc, provider: e.currentTarget.value } })}>
+          <select value={tc.provider || "free"} onchange={(e) => save({ translate: { provider: e.currentTarget.value } })}>
             {#each PROVIDERS as p (p.value)}<option value={p.value}>{t(p.label)}</option>{/each}
           </select>
         </div>
         {#if tc.provider === "tencent"}
           <div class="row">
             <span>SecretId<small>{t("在腾讯云控制台“访问管理 → API 密钥”里创建，机器翻译每月有免费额度")}</small></span>
-            <input class="key" spellcheck="false" bind:value={keys.tencentId} onblur={() => save({ translate: { ...tc, ...keys } })} />
+            <input class="key" spellcheck="false" bind:value={keys.tencentId} onblur={() => save({ translate: { tencentId: keys.tencentId } })} />
           </div>
           <div class="row">
             <span>SecretKey</span>
-            <input class="key" type="password" bind:value={keys.tencentKey} onblur={() => save({ translate: { ...tc, ...keys } })} />
+            <input class="key" type="password" bind:value={keys.tencentKey} onblur={() => save({ translate: { tencentKey: keys.tencentKey } })} />
           </div>
         {:else if tc.provider === "aliyun"}
           <div class="row">
             <span>AccessKey ID<small>{t("在阿里云控制台“AccessKey 管理”里创建，并开通机器翻译服务，每月有免费额度")}</small></span>
-            <input class="key" spellcheck="false" bind:value={keys.aliyunId} onblur={() => save({ translate: { ...tc, ...keys } })} />
+            <input class="key" spellcheck="false" bind:value={keys.aliyunId} onblur={() => save({ translate: { aliyunId: keys.aliyunId } })} />
           </div>
           <div class="row">
             <span>AccessKey Secret</span>
-            <input class="key" type="password" bind:value={keys.aliyunSecret} onblur={() => save({ translate: { ...tc, ...keys } })} />
+            <input class="key" type="password" bind:value={keys.aliyunSecret} onblur={() => save({ translate: { aliyunSecret: keys.aliyunSecret } })} />
           </div>
         {:else if tc.provider === "deepl"}
           <div class="row">
             <span>{t("密钥")}<small>{t("在 DeepL 账户的“API Keys”里复制，免费版每月 50 万字符")}</small></span>
-            <input class="key" type="password" bind:value={keys.deeplKey} onblur={() => save({ translate: { ...tc, ...keys } })} />
+            <input class="key" type="password" bind:value={keys.deeplKey} onblur={() => save({ translate: { deeplKey: keys.deeplKey } })} />
           </div>
         {/if}
       </section>
